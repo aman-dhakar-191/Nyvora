@@ -95,6 +95,17 @@ def day_header(page, date):
     return best[1].bounding_box()
 
 
+# Keka's "Add Time Entry" list and other pop-up lists. A match inside one is never a grid row.
+POPUP = "bs-dropdown-container, .dropdown-menu, [role=listbox], [role=menu], .cdk-overlay-container"
+
+
+def in_popup(el):
+    try:
+        return bool(el.evaluate("(e, sel) => !!e.closest(sel)", POPUP))
+    except Exception:
+        return False
+
+
 def work_item_row(page, text, below_y):
     """The visible work item title in the grid (not the dropdown): its box, or None."""
     found = page.get_by_text(text, exact=False)
@@ -102,7 +113,8 @@ def work_item_row(page, text, below_y):
     for i in range(min(found.count(), 20)):
         el = found.nth(i)
         try:
-            if not el.is_visible():
+            # Right after the work item is chosen the list can still be open and show the same words: that is not the row.
+            if not el.is_visible() or in_popup(el):
                 continue
             box = el.bounding_box()
         except Exception:
@@ -224,7 +236,9 @@ def open_add_menu(page, label, log):
 
 def pick(page, menu, text, exact):
     """Choose `text` in the opened list: the row's title element first, then any visible text match."""
-    for loc in (menu.locator(f'[title="{text}"]'), menu.get_by_text(text, exact=exact)):
+    quoted = text.replace('"', '\\"')
+    for loc in (menu.locator(f'[title="{quoted}"]'), menu.locator(f'[title*="{quoted.strip()}" i]'),
+                menu.get_by_text(text, exact=exact)):
         spots = visible_boxes(loc)
         if spots:
             press(page, *spots[0])
@@ -274,16 +288,41 @@ def confirm_in_menu(page, fields, log):
             return
 
 
+def wait_for_grid(page, url, log, seconds=30):
+    """Keka is a single-page app: wait until the grid has drawn. An error while it loads or re-routes is not the end;
+    if it lands somewhere else than the timesheet, open the timesheet address once more."""
+    grid = page.get_by_text(re.compile(r"Add Time Entry|Attendance hours", re.I)).first
+    end, reopened, last = time.time() + seconds, False, ""
+    while time.time() < end:
+        try:
+            grid.wait_for(state="visible", timeout=2000)
+            return True
+        except Exception as ex:
+            last = f"{type(ex).__name__}: {str(ex).splitlines()[0] if str(ex) else ''}"
+        try:
+            here = page.url
+        except Exception:
+            here = ""
+        if not reopened and "timesheet" not in here.lower() and urlparse(here).hostname == urlparse(url).hostname:
+            log(f"The page moved to {here}; opening the timesheet address again")
+            reopened = True
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            except Exception:
+                pass
+        time.sleep(0.5)
+    log(f"Last thing seen while waiting for the grid: {last}")
+    return False
+
+
 def fill_day(page, entry, fields, args, log, headless=False):
     date = datetime.date.fromisoformat(entry["date"])
     project, item = entry.get("project", ""), entry.get("task", "")
     if not project or not item:
         return changed(page, log, args, "No project or work item given (set them in Nyvora Settings).")
 
-    try:  # Keka is a single-page app: wait until the grid has actually drawn
-        page.get_by_text(re.compile(r"Add Time Entry|Attendance hours", re.I)).first.wait_for(state="visible", timeout=30000)
-    except Exception:
-        return changed(page, log, args, "The timesheet grid did not appear within 30 seconds.")
+    if not wait_for_grid(page, args.url, log):
+        return changed(page, log, args, f"The timesheet grid did not appear within 30 seconds (the page is {page.url}).")
 
     header = day_header(page, date)
     if header is None:
@@ -373,7 +412,14 @@ def launch(p, args, headless):
         kw["viewport"] = {"width": 1600, "height": 1000}  # a desktop-size page, not the small default
     else:
         kw["no_viewport"] = True
-    ctx = p.chromium.launch_persistent_context(args.profile, **kw)
+    for n in range(6):
+        try:
+            ctx = p.chromium.launch_persistent_context(args.profile, **kw)
+            break
+        except Exception as ex:
+            if n == 5 or not ("existing browser session" in str(ex) or "already in use" in str(ex)):
+                raise
+            time.sleep(2)  # the Edge that ran just before is still closing; a window you left open never lets go
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     page.set_default_timeout(10000)
     page.goto(args.url, wait_until="domcontentloaded", timeout=45000)
