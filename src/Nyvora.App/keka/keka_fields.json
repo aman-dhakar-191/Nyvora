@@ -2,6 +2,7 @@
   "_note": "Texts on your Keka timesheet page. Edit these if Keka words them differently.",
   "add_entry": "Add Time Entry",
   "project_search_placeholder": "Search",
+  "work_item_search_placeholder": "Search work items",
   "comment_placeholder": "comment",
   "save_button": "Save",
   "saved_text": "saved successfully",

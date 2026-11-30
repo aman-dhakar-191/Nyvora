@@ -96,7 +96,7 @@ def day_header(page, date):
 
 
 # Keka's "Add Time Entry" list and other pop-up lists. A match inside one is never a grid row.
-POPUP = "bs-dropdown-container, .dropdown-menu, [role=listbox], [role=menu], .cdk-overlay-container"
+POPUP = "[data-nyvora-list], bs-dropdown-container, .dropdown-menu, [role=listbox], [role=menu], .cdk-overlay-container"
 
 
 def in_popup(el):
@@ -177,7 +177,7 @@ def changed(page, log, args, why):
         pass
     log(why)
     try:
-        menu = page.locator("bs-dropdown-container")
+        menu = page.locator("[data-nyvora-list], bs-dropdown-container")
         if menu.count() and menu.first.is_visible():
             log("Open list says: " + " / ".join(menu.first.inner_text().split())[:400])
             log("Open list html: " + menu.first.evaluate("e => e.outerHTML")[:1500])
@@ -212,9 +212,52 @@ def press(page, el, box):
         page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
 
 
-def open_add_menu(page, label, log):
-    """Click 'Add Time Entry' and wait for the list. Tries the text, then its button, then a plain mouse click."""
-    menu = page.locator("bs-dropdown-container")
+# From the list's search box, walk up to the box that holds the whole list and tag it, so every later look stays inside it.
+TAG_LIST = r"""
+(input) => {
+  document.querySelectorAll('[data-nyvora-list]').forEach(e => e.removeAttribute('data-nyvora-list'));
+  const named = /(dropdown|popover|overlay|modal|picker|menu)/i;
+  const ir = input.getBoundingClientRect();
+  let e = input.parentElement, fallback = null;
+  while (e && e !== document.body) {
+    const tag = e.tagName.toLowerCase(), role = e.getAttribute('role') || '', cls = (e.getAttribute('class') || '');
+    const r = e.getBoundingClientRect();
+    const big = r.height > ir.height + 60; // the search box's own wrapper is not the list
+    if (tag === 'bs-dropdown-container' || ((role === 'dialog' || role === 'listbox' || role === 'menu' || named.test(cls)) && big)) {
+      e.setAttribute('data-nyvora-list', '1');
+      return tag + (cls ? '.' + cls.trim().split(/\s+/).join('.') : '');
+    }
+    if (!fallback && r.height > ir.height + 120) fallback = e;
+    e = e.parentElement;
+  }
+  if (!fallback) return null;
+  fallback.setAttribute('data-nyvora-list', '1');
+  return 'panel ' + fallback.tagName.toLowerCase();
+}
+"""
+
+
+def find_list(page, fields):
+    """The opened Add Time Entry list (found from its own search box, whatever Keka wraps it in), or None."""
+    names = [fields["project_search_placeholder"], fields.get("work_item_search_placeholder", "Search work items")]
+    for name in names:
+        for el, _ in visible_boxes(page.get_by_placeholder(name, exact=True)):
+            try:
+                found = el.evaluate(TAG_LIST)
+            except Exception:
+                found = None
+            if found:
+                return page.locator("[data-nyvora-list]").first, found
+    return None, None
+
+
+def open_add_menu(page, fields, log):
+    """Click 'Add Time Entry' and wait for its list. Tries the text, then its button, then a plain mouse click, but
+    never clicks again once the list is open (a second click closes it)."""
+    label = fields["add_entry"]
+    menu, what = find_list(page, fields)
+    if menu is not None:
+        return menu
     spots = visible_boxes(page.get_by_text(label, exact=False))
     if not spots:
         return None
@@ -227,10 +270,16 @@ def open_add_menu(page, label, log):
     for n, go in enumerate(attempts, 1):
         try:
             go()
-            menu.first.wait_for(state="visible", timeout=4000)
-            return menu.first
         except Exception:
-            log(f"'{label}' click way {n} did not open the list")
+            pass
+        end = time.time() + 5
+        while time.time() < end:
+            menu, what = find_list(page, fields)
+            if menu is not None:
+                log(f"The list opened ({what})")
+                return menu
+            time.sleep(0.3)
+        log(f"'{label}' click way {n} did not open the list")
     return None
 
 
@@ -248,7 +297,7 @@ def pick(page, menu, text, exact):
 
 def add_row(page, project, item, fields, log):
     """Add the project / work item row. Returns a reason string when a step failed, else None."""
-    menu = open_add_menu(page, fields["add_entry"], log)
+    menu = open_add_menu(page, fields, log)
     if menu is None:
         return f"'{fields['add_entry']}' did not open a list."
     search = menu.get_by_placeholder(fields["project_search_placeholder"], exact=True).first
@@ -263,14 +312,19 @@ def add_row(page, project, item, fields, log):
     if not pick(page, menu, project, exact=True):
         return f"'{project}' is not in the list."
     time.sleep(1)
-    if not pick(page, menu, item, exact=False):
+    items = page.get_by_placeholder(fields.get("work_item_search_placeholder", "Search work items"), exact=True)
+    spots = visible_boxes(items)
+    if spots:  # the list has its own work item search: narrow it so the item is on screen
+        spots[0][0].fill(item)
+        time.sleep(1)
+    if not pick(page, menu, item, exact=False) and not pick(page, page.locator(POPUP), item, exact=False):
         return f"'{item}' is not in the list under '{project}'."
     return None
 
 
 def confirm_in_menu(page, fields, log):
     """If the list is still open after choosing the work item, press its Add/Done/Apply button (never a never-click one)."""
-    menu = page.locator("bs-dropdown-container")
+    menu = page.locator("[data-nyvora-list], bs-dropdown-container")
     try:
         if not menu.first.is_visible():
             return
