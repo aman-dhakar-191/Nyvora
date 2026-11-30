@@ -238,10 +238,24 @@ public sealed partial class MainWindow : Window
     {
         _host.Show();
         // Once more shortly after launch: right after a sign-in or an update the shell is still busy arranging windows.
+        // Then keep checking: the shell can drop the pill out of the topmost band later on (seen after restarts), and
+        // the setting must keep meaning what it says. The check only reads a window flag unless something is wrong.
         var topmost = DispatcherQueue.GetForCurrentThread().CreateTimer();
         topmost.Interval = TimeSpan.FromSeconds(3);
-        topmost.IsRepeating = false;
-        topmost.Tick += (_, _) => _host.ApplyZOrder();
+        topmost.IsRepeating = true;
+        var firstTick = true;
+        topmost.Tick += (t, _) =>
+        {
+            if (firstTick)
+            {
+                firstTick = false;
+                _host.ApplyZOrder();
+                t.Interval = TimeSpan.FromSeconds(5);
+                return;
+            }
+
+            _host.EnsureTopmost("timer check");
+        };
         topmost.Start();
         UpdateContent();
         _reminderTimer.Start();

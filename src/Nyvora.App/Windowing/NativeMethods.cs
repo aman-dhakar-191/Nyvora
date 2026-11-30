@@ -11,10 +11,15 @@ internal static class NativeMethods
     public const long WS_VISIBLE = 0x10000000L;
     public const long WS_EX_TOOLWINDOW = 0x00000080L;
     public const long WS_EX_NOACTIVATE = 0x08000000L;
+    public const long WS_EX_TOPMOST = 0x00000008L;
 
     public const uint WM_DPICHANGED = 0x02E0;
     public const uint WM_DISPLAYCHANGE = 0x007E;
     public const uint WM_SETTINGCHANGE = 0x001A;
+    public const uint WM_WINDOWPOSCHANGED = 0x0047;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern uint RegisterWindowMessage(string name);
 
     public delegate nint SubclassProc(nint hWnd, uint msg, nint wParam, nint lParam, nuint id, nuint refData);
 
