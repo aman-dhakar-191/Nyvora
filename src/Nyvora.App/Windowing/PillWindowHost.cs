@@ -54,11 +54,13 @@ internal sealed class PillWindowHost : IDisposable
         SetWindowLongPtr(_hwnd, GWL_STYLE, (nint)style);
         SetNoActivate(true);
 
+        _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
         _subclass = OnMessage;
         SetWindowSubclass(_hwnd, _subclass, 1, 0);
     }
 
     private bool _alwaysOnTop;
+    private readonly uint _taskbarCreated; // sent to top-level windows when Explorer (re)starts, e.g. right after sign-in
 
     public void SetAlwaysOnTop(bool value)
     {
@@ -78,6 +80,48 @@ internal sealed class PillWindowHost : IDisposable
     /// </summary>
     public void ApplyZOrder() =>
         SetWindowPos(_hwnd, _alwaysOnTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+    /// <summary>True when Windows has the window in the topmost band right now.</summary>
+    public bool IsTopmost => ((long)GetWindowLongPtr(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+
+    private bool _restoreQueued;
+    private DateTimeOffset _lastRestoreLog;
+
+    /// <summary>
+    /// Puts the pill back in the topmost band when the setting is on but the window has dropped out of it. After a
+    /// restart (sign-in launch, an update, Explorer restarting) the shell or the presenter can clear the flag well after
+    /// the first seconds, which is why the setting showed as on while the pill sat under other windows. Called whenever
+    /// the window's position changes, when the taskbar is recreated and on a slow timer; cheap when nothing is wrong.
+    /// </summary>
+    public void EnsureTopmost(string why)
+    {
+        if (!_alwaysOnTop || IsTopmost)
+        {
+            return;
+        }
+
+        ApplyZOrder();
+        if (DateTimeOffset.Now - _lastRestoreLog > TimeSpan.FromMinutes(1))
+        {
+            _lastRestoreLog = DateTimeOffset.Now;
+            Log.Info($"Always on top had dropped ({why}); put back: {(IsTopmost ? "ok" : "still not topmost")}");
+        }
+    }
+
+    private void QueueEnsureTopmost(string why)
+    {
+        if (_restoreQueued)
+        {
+            return;
+        }
+
+        _restoreQueued = true;
+        _window.DispatcherQueue.TryEnqueue(() =>
+        {
+            _restoreQueued = false;
+            EnsureTopmost(why);
+        });
+    }
 
     /// <summary>The largest expanded size the primary display can hold (DIPs), leaving a margin and the taskbar free.</summary>
     public SizeD AvailableSizeDip
@@ -229,6 +273,12 @@ internal sealed class PillWindowHost : IDisposable
                 _hasRect = false; // geometry may be identical in DIPs but not in pixels
                 Apply(_size, _extra);
             });
+        }
+
+        if (_alwaysOnTop && (msg == WM_WINDOWPOSCHANGED || (_taskbarCreated != 0 && msg == _taskbarCreated)))
+        {
+            // Checked after the change is done, never inside it, so putting it back cannot loop.
+            QueueEnsureTopmost(msg == WM_WINDOWPOSCHANGED ? "window moved in the z-order" : "taskbar restarted");
         }
 
         return DefSubclassProc(hWnd, msg, wParam, lParam);
